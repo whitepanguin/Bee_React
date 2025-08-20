@@ -1,15 +1,35 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
 // ==========================
-// 간단한 프론트엔드 (React + Tailwind)
-// - FastAPI 서버 엔드포인트에 이미지/영상 업로드
-// - YOLOv3 탐지 → 박스 오버레이, 크롭 미리보기
-// - 나중에 ResNet18 분류 결과를 crops 섹션에 합칠 수 있도록 자리 마련
+// 프론트엔드 (React + Tailwind)
+// - FastAPI 서버와 연동 (감지/분류)
+// - YOLOv3: /detect/image, /detect/video
+// - ResNet18: /classify/crops (base64 배열로 분류)
+// - 한국어 라벨 매핑 적용: LI/CA/AP/BI, AB/QB
 // ==========================
 
-// 서버 베이스 URL (env 또는 로컬 기본값)
+// 서버 베이스 URL
 const BASE_URL =
   (import.meta as any)?.env?.VITE_API_BASE_URL || "http://localhost:8000";
+
+// ---- Class label mapping (server returns like "AP_QB") ----
+const SPECIES_MAP: Record<string, string> = {
+  LI: "이탈리안",
+  CA: "카니올란",
+  AP: "한봉",
+  BI: "호박벌",
+};
+const LIFECYCLE_MAP: Record<string, string> = {
+  AB: "일벌",
+  QB: "여왕벌",
+};
+function prettyLabel(code?: string) {
+  if (!code) return "";
+  const [sp, lf] = code.split("_");
+  const spK = SPECIES_MAP[sp] || sp || "";
+  const lfK = LIFECYCLE_MAP[lf] || lf || "";
+  return `${spK}${spK && lfK ? " • " : ""}${lfK}`;
+}
 
 // 유틸: 파일을 DataURL로 미리보기
 function fileToDataURL(file: File): Promise<string> {
@@ -45,8 +65,8 @@ interface DetectImageResponse {
   }[];
   crops: {
     bbox: [number, number, number, number];
-    png_b64: string;
-    cls?: { label: string; prob: number };
+    png_b64: string; // "iVBORw0..." (헤더 없음) 또는 "data:image/png;base64,..."
+    cls?: { label: string; prob: number }; // 서버 분류 결과 병합
   }[];
 }
 
@@ -92,6 +112,7 @@ export default function BeeDetectorApp() {
   // 서버 상태
   const [health, setHealth] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [classifying, setClassifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // 결과
@@ -176,6 +197,44 @@ export default function BeeDetectorApp() {
     }
   }
 
+  // 분류 버튼: 현재 이미지 감지 결과의 crops를 /classify/crops 로 보냄
+  async function handleClassifyCrops() {
+    if (!imgResult?.crops?.length) {
+      setError("분류할 크롭이 없습니다. 먼저 감지를 실행하세요.");
+      return;
+    }
+    setClassifying(true);
+    setError(null);
+    try {
+      // 서버가 "data:image/png;base64,..." 또는 순수 base64 모두 처리 가능하도록 strip_header 옵션 전송
+      const crops_b64 = imgResult.crops.map((c) => c.png_b64);
+      const resp = await fetch(`${BASE_URL}/classify/crops`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ crops_b64, strip_header: true }),
+      });
+      if (!resp.ok) throw new Error(`분류 실패 (${resp.status})`);
+      const data: { results: { label: string; prob: number }[] } =
+        await resp.json();
+
+      // 순서대로 병합
+      const merged: DetectImageResponse = {
+        ...imgResult,
+        crops: imgResult.crops.map((c, i) => ({
+          ...c,
+          cls: data.results?.[i]
+            ? { label: data.results[i].label, prob: data.results[i].prob }
+            : c.cls,
+        })),
+      };
+      setImgResult(merged);
+    } catch (e: any) {
+      setError(e?.message || String(e));
+    } finally {
+      setClassifying(false);
+    }
+  }
+
   // 이미지 박스 오버레이 렌더링 스케일 계산
   const overlayBoxes = useMemo(() => {
     if (!imgResult || !imgRef.current)
@@ -209,9 +268,7 @@ export default function BeeDetectorApp() {
     <div className="min-h-screen bg-neutral-50 text-neutral-900">
       <div className="max-w-6xl mx-auto p-6">
         <header className="flex items-center justify-between mb-6">
-          <h1 className="text-2xl md:text-3xl font-bold">
-            🐝 Bee Detector (YOLOv3)
-          </h1>
+          <h1 className="text-2xl md:text-3xl font-bold">🐝 Bee Detector</h1>
           <div className="text-sm text-neutral-600">
             <span className="mr-2">API: {BASE_URL}</span>
             {health ? (
@@ -343,49 +400,36 @@ export default function BeeDetectorApp() {
               </div>
             </div>
 
-            {mode === "video" && (
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-sm font-medium">frame_stride</label>
-                  <input
-                    type="number"
-                    className="w-full border rounded px-2 py-1"
-                    min={1}
-                    max={30}
-                    value={frameStride}
-                    onChange={(e) =>
-                      setFrameStride(parseInt(e.target.value || "1") || 1)
-                    }
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium">max_frames</label>
-                  <input
-                    type="number"
-                    className="w-full border rounded px-2 py-1"
-                    min={1}
-                    max={1000}
-                    value={maxFrames}
-                    onChange={(e) =>
-                      setMaxFrames(parseInt(e.target.value || "1") || 1)
-                    }
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium">crops/frame</label>
-                  <input
-                    type="number"
-                    className="w-full border rounded px-2 py-1"
-                    min={0}
-                    max={16}
-                    value={cropsPerFrame}
-                    onChange={(e) =>
-                      setCropsPerFrame(parseInt(e.target.value || "0") || 0)
-                    }
-                  />
-                </div>
-              </div>
+            {/* 분류 버튼 (이미지 모드에서만 노출) */}
+            {mode === "image" && (
+              <button
+                disabled={!imgResult?.crops?.length || classifying}
+                onClick={handleClassifyCrops}
+                className={`w-full py-2 rounded-xl font-semibold shadow ${
+                  !imgResult?.crops?.length || classifying
+                    ? "bg-neutral-300 text-neutral-600 cursor-not-allowed"
+                    : "bg-emerald-600 text-white hover:bg-emerald-700"
+                }`}
+              >
+                {classifying ? "분류 중..." : "분류 / 재분류"}
+              </button>
             )}
+
+            {/* 라벨 안내 */}
+            <div className="bg-white rounded-2xl p-3 border text-xs text-neutral-700">
+              <div className="font-semibold mb-1">라벨 안내</div>
+              <div className="grid grid-cols-2 gap-1">
+                <div>LI = 이탈리안</div>
+                <div>CA = 카니올란</div>
+                <div>AP = 한봉</div>
+                <div>BI = 호박벌</div>
+                <div>AB = 일벌</div>
+                <div>QB = 여왕벌</div>
+              </div>
+              <div className="mt-1 text-[11px] text-neutral-500">
+                예: <b>AP_QB</b> → <b>{prettyLabel("AP_QB")}</b>
+              </div>
+            </div>
 
             <button
               disabled={!file || loading}
@@ -409,7 +453,22 @@ export default function BeeDetectorApp() {
             {/* 이미지 모드 결과 */}
             {mode === "image" && (
               <div className="bg-white rounded-2xl shadow p-4">
-                <h2 className="font-semibold mb-3">이미지 결과</h2>
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className="font-semibold">이미지 결과</h2>
+                  <button
+                    className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${
+                      !imgResult?.crops?.length || classifying
+                        ? "bg-neutral-200 text-neutral-500 cursor-not-allowed"
+                        : "bg-emerald-600 text-white hover:bg-emerald-700"
+                    }`}
+                    onClick={handleClassifyCrops}
+                    disabled={!imgResult?.crops?.length || classifying}
+                    title="탐지된 크롭들에 대해 ResNet18 분류 실행"
+                  >
+                    {classifying ? "분류 중..." : "분류 / 재분류"}
+                  </button>
+                </div>
+
                 {!preview && !imgResult && (
                   <div className="text-sm text-neutral-500">
                     이미지를 업로드하고 감지를 실행하세요.
@@ -460,12 +519,16 @@ export default function BeeDetectorApp() {
                               className="border rounded-xl overflow-hidden"
                             >
                               <img
-                                src={`data:image/png;base64,${c.png_b64}`}
+                                src={
+                                  c.png_b64.startsWith("data:")
+                                    ? c.png_b64
+                                    : `data:image/png;base64,${c.png_b64}`
+                                }
                                 className="w-full h-auto"
                               />
                               {c.cls && (
                                 <div className="px-2 py-1 text-xs bg-neutral-50 border-t">
-                                  {c.cls.label} •{" "}
+                                  {prettyLabel(c.cls.label)} •{" "}
                                   {(c.cls.prob * 100).toFixed(1)}%
                                 </div>
                               )}
@@ -535,7 +598,11 @@ export default function BeeDetectorApp() {
                                       .map((c, j) => (
                                         <img
                                           key={j}
-                                          src={`data:image/png;base64,${c.png_b64}`}
+                                          src={
+                                            c.png_b64.startsWith("data:")
+                                              ? c.png_b64
+                                              : `data:image/png;base64,${c.png_b64}`
+                                          }
                                           className="w-16 h-16 object-cover rounded"
                                         />
                                       ))}
@@ -565,8 +632,8 @@ export default function BeeDetectorApp() {
 
         <footer className="mt-10 text-xs text-neutral-500">
           <div>
-            ※ ResNet18 분류는 곧 연결 예정: 서버에서 crop마다 label/prob를 붙여
-            보내면 자동 표시됩니다.
+            ※ 분류는 **분류 / 재분류** 버튼을 눌러 실행합니다. 서버에서 crop마다{" "}
+            <code>{`{label, prob}`}</code>를 반환하면 자동 표시됩니다.
           </div>
         </footer>
       </div>
