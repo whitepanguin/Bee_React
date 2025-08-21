@@ -265,8 +265,8 @@ export default function BeeDetectorApp() {
   }, [imgResult, imgRef.current]);
 
   return (
-    <div className="min-h-screen bg-neutral-50 text-neutral-900">
-      <div className="max-w-6xl mx-auto p-6">
+    <div className="min-h-screen flex justify-center bg-neutral-50 text-neutral-900">
+      <div className="w-full max-w-none p-6">
         <header className="flex items-center justify-between mb-6">
           <h1 className="text-2xl md:text-3xl font-bold">🐝 Bee Detector</h1>
           <div className="text-sm text-neutral-600">
